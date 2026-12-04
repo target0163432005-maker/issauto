@@ -22,9 +22,16 @@ const app = express();
  */
 function verifySignature(req, _res, buf) {
   const signature = req.headers['x-hub-signature-256'];
-  // APP_SECRET বা signature না থাকলে যাচাই করা যায় না (লোকাল টেস্টের জন্য)
-  if (!signature || !APP_SECRET) {
+
+  // লোকাল ডেভেলপমেন্টে APP_SECRET সেট করা না থাকলে যাচাই বাদ
+  if (!APP_SECRET) {
     req.signatureValid = true;
+    return;
+  }
+  // APP_SECRET সেট থাকা অবস্থায় সই ছাড়া কোনো রিকোয়েস্ট গ্রহণযোগ্য নয়
+  // (নাহলে যে কেউ নকল Facebook event পাঠিয়ে বটকে মেসেজ পাঠাতে পারত)
+  if (!signature) {
+    req.signatureValid = false;
     return;
   }
 
@@ -115,5 +122,10 @@ app.get('/leads', (req, res) => {
 app.listen(PORT, () => {
   console.log(`🚀 Server running on port ${PORT}`);
   if (!process.env.PAGE_ACCESS_TOKEN) console.warn('⚠️  PAGE_ACCESS_TOKEN সেট করা নেই');
-  if (!process.env.OPENAI_API_KEY) console.warn('⚠️  OPENAI_API_KEY সেট করা নেই');
+  const providers = [
+    process.env.GEMINI_API_KEY && 'gemini',
+    process.env.OPENAI_API_KEY && 'groq',
+  ].filter(Boolean);
+  if (!providers.length) console.warn('⚠️  কোনো AI API key সেট করা নেই (GEMINI_API_KEY / OPENAI_API_KEY)');
+  else console.log(`🧠 AI প্রোভাইডার: ${providers.join(' → ')}`);
 });
