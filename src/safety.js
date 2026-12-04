@@ -84,10 +84,48 @@ function inputGuard(text) {
 
 const ALLOWED_URL = /https?:\/\/(www\.)?(facebook\.com|wa\.me|chat\.whatsapp\.com|instagram\.com|issedu)/i;
 
+// নলেজ-বেস থেকে যে অঙ্ক সত্যিই জানা সেটা যাচাইয়ের জন্য
+const KNOWLEDGE_TEXT = (() => {
+  try {
+    return require('fs').readFileSync(
+      require('path').join(__dirname, 'knowledge', 'knowledge.md'),
+      'utf8'
+    );
+  } catch {
+    return '';
+  }
+})();
+
+/**
+ * টাকা/ডলারের অঙ্ক AI বানিয়ে দিলে আটকানো —
+ * নলেজ-বেসে না থাকলে কোনো খরচের সংখ্যা বলা যাবে না (Meta পলিসি + পেজের নিয়ম)।
+ */
+// নলেজ-বেসে বাস্তবে যে সব সংখ্যা আছে (শুধু ইংরেজি অঙ্ক)
+const KNOWLEDGE_DIGITS = KNOWLEDGE_TEXT.replace(/[^\d]/g, '');
+
+const MONEY_RE =
+  /[^.।!?\n]{0,90}\d[\d,./\-–]*\s*(?:টাকা|তকা|ডলার|ডলার্স|dollar|dollars|USD|eur?o|ইউরো|pound|পাউন্ড|লাখ|হাজার|৳|\$)[^.।!?\n]{0,50}[.।!?]?/gi;
+
+function stripInventedMoney(text) {
+  return text.replace(MONEY_RE, (sentence) => {
+    const nums = sentence.match(/\d[\d,./\-–]*/g) || [];
+    const known = nums.some((n) => {
+      const bare = n.replace(/[^\d]/g, '');
+      return bare.length >= 3 && KNOWLEDGE_DIGITS.includes(bare);
+    });
+    if (known) return sentence;
+    console.log('🛡️ উদ্ভাবিত খরচের অঙ্ক কাটা হয়েছে:', sentence.trim().slice(0, 80));
+    return 'খরচের নির্দিষ্ট অঙ্ক জানতে হলে আমাদের টিম সরাসরি যোগাযোগ করবে। ';
+  });
+}
+
 function outputGuard(text) {
   if (typeof text !== 'string') return '';
 
   let out = text;
+
+  // বানানো ফি/খরচ/স্কলারশিপের অঙ্ক থাকলে আগেই আটকানো
+  out = stripInventedMoney(out);
 
   // অনুমোদিত নয় এমন লিংক সরিয়ে দেওয়া (স্প্যাম/ভুয়া লিংক আসলে যাবে না)
   out = out.replace(/https?:\/\/\S+/g, (url) => (ALLOWED_URL.test(url) ? url : ''));
