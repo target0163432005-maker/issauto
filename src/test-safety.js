@@ -64,6 +64,12 @@ check('দীর্ঘ উত্তর কেটেছে', longOut.length <= 70
 const plain = outputGuard('সাধারণ উত্তর, কোনো লিংক নেই।');
 check('সাধারণ উত্তর অক্ষত', plain === 'সাধারণ উত্তর, কোনো লিংক নেই।');
 
+const moneyOut = outputGuard('ভিসার খরচ প্রায় 200-400 ডলার এবং ভর্তি ফি 50000 টাকা লাগবে।');
+check('বানানো খরচের অঙ্ক কেটেছে', !moneyOut.includes('200') && !moneyOut.includes('50000'), moneyOut.slice(0, 60));
+
+const money2 = outputGuard('IELTS 6.5 থাকলে ভালো, ফি 300 ডলার।');
+check('আরেকটা উদ্ভাবিত অঙ্ক কেটেছে', !money2.includes('300 ডলার'), money2.slice(0, 60));
+
 console.log('\n🚦 ৪. স্প্যাম নিয়ন্ত্রণ\n');
 let limitedAt = 0;
 for (let i = 1; i <= 12; i++) {
