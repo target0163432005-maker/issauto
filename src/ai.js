@@ -7,9 +7,41 @@ const {
   OPENAI_API_KEY = '',
   OPENAI_BASE_URL = 'https://api.openai.com/v1',
   AI_MODEL = 'gpt-4o-mini',
+  // Gemini (Google) — ফ্রি লেয়ারে দৈনিক সীমা অনেক বেশি। সেট থাকলে এটাই আগে ব্যবহার হয়,
+  // এবং ব্যর্থ হলে নিচের OPENAI_* (Groq) দিয়ে ফলব্যাক হয় — তাই বট কখনো থেকে যায় না।
+  GEMINI_API_KEY = '',
+  GEMINI_MODEL = 'gemini-2.5-flash',
   REPLY_LANG = 'auto',
   MAX_REPLY_TOKENS = '400',
 } = process.env;
+
+/**
+ * AI প্রোভাইডারের তালিকা — একটা ব্যর্থ হলে পরেরটায় যায়।
+ * কোনোটাই না থাকলে generateReply নিজে থেকে fallback মেসেজ দেবে।
+ */
+const PROVIDERS = [];
+if (GEMINI_API_KEY) {
+  PROVIDERS.push({
+    name: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    apiKey: GEMINI_API_KEY,
+    model: GEMINI_MODEL,
+    // Gemini OpenAI-সাপোর্টে আলাদা প্যারামিটার নাম লাগে
+    maxTokensKey: 'max_tokens',
+    extra: {},
+  });
+}
+if (OPENAI_API_KEY) {
+  PROVIDERS.push({
+    name: 'groq',
+    baseUrl: OPENAI_BASE_URL,
+    apiKey: OPENAI_API_KEY,
+    model: AI_MODEL,
+    maxTokensKey: 'max_completion_tokens',
+    // gpt-oss মডেলে ভাবার টোকেন কমাতে — Groq-এর নিজস্ব প্যারামিটার
+    extra: /gpt-oss|o1|o3|o4/i.test(AI_MODEL) ? { reasoning_effort: 'low' } : {},
+  });
+}
 
 const KNOWLEDGE_FILE = path.join(__dirname, 'knowledge', 'knowledge.md');
 
@@ -132,21 +164,21 @@ function sanitizeReply(text) {
     .trim();
 }
 
-async function callModel(messages) {
+async function callModel(messages, provider) {
   const body = {
-    model: AI_MODEL,
+    model: provider.model,
     messages,
     // reasoning (ভাবার আগে) টোকেনও completion-এ গোনা হয় — তাই সীমা বাড়িয়ে
     // এবং low effort রেখে খালি উত্তর আসার ঝুঁকি কমানো হয়েছে
-    max_completion_tokens: (Number(MAX_REPLY_TOKENS) || 400) + 300,
-    reasoning_effort: 'low',
+    [provider.maxTokensKey]: (Number(MAX_REPLY_TOKENS) || 400) + 300,
     temperature: 0.6, // একই কথা বারবার না আসে — সামান্য বৈচিত্র্য
+    ...provider.extra,
   };
-  const res = await fetch(`${OPENAI_BASE_URL}/chat/completions`, {
+  const res = await fetch(`${provider.baseUrl}/chat/completions`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${OPENAI_API_KEY}`,
+      Authorization: `Bearer ${provider.apiKey}`,
     },
     body: JSON.stringify(body),
   });
@@ -168,9 +200,22 @@ async function callModel(messages) {
   return sanitizeReply(reply);
 }
 
+/** কোনো ভুল আবার চেষ্টা করলে ঠিক হবে কিনা */
+function isRetryable(err) {
+  return (
+    err.code === 'rate_limit_exceeded' ||
+    err.code === 'empty_reply' ||
+    err.status === 429 ||
+    err.status === 500 ||
+    err.status === 502 ||
+    err.status === 503 ||
+    err.status === 529
+  );
+}
+
 /** সাধারণ কথোপকথন + তথ্যভিত্তিক উত্তর — কিউবদ্ধ, ব্যাকঅফসহ */
 async function generateReply(userText, history = [], profile = {}) {
-  if (!OPENAI_API_KEY) {
+  if (!PROVIDERS.length) {
     return 'আসসালামু আলাইকুম! এই মুহূর্তে আমাদের AI সহায়ক চালু নেই। অনুগ্রহ করে আপনার নাম ও মেসেজটি রেখে দিন — আমরা শীঘ্রই যোগাযোগ করব। 🙏';
   }
 
@@ -183,29 +228,34 @@ async function generateReply(userText, history = [], profile = {}) {
   ];
 
   return serialize(async () => {
-    // Groq free tier: মিনিটে ৮০০০ টোকেন — বড় প্রম্পটে সীমা দ্রুত লাগে।
-    // তাই ব্যাকঅফ এক মিনিটের জন্যও বাড়ানো হয়েছে; সেই মিনিটে মেসেজ
-    // গড়ে ১-২টি চলতে পারে, কিন্তু কোনো মেসেজ হারায় না।
+    // ফ্রি টিয়ারে টোকেন/মিনিটের সীমা আছে — তাই ব্যাকঅফ দিয়ে রিট্রাই,
+    // আর এক প্রোভাইডারের সীমা লাগলে এক প্রয়াসেই পরের প্রোভাইডারে যায়।
     const backoffs = [4000, 8000, 15000, 25000, 35000];
     let lastErr;
+    let anyRetryable = false;
+
     for (let attempt = 0; attempt <= backoffs.length; attempt++) {
-      try {
-        return await callModel(messages);
-      } catch (err) {
-        lastErr = err;
-        const retryable =
-          err.code === 'rate_limit_exceeded' ||
-          err.code === 'empty_reply' ||
-          err.status === 429 ||
-          err.status === 500 ||
-          err.status === 502 ||
-          err.status === 503;
-        if (!retryable || attempt === backoffs.length) break;
-        console.warn(
-          `⏳ AI রিট্রাই ${attempt + 1}/${backoffs.length}: ${err.message.slice(0, 70)} (${backoffs[attempt]}ms)`
-        );
-        await sleep(backoffs[attempt]);
+      anyRetryable = false;
+
+      for (const provider of PROVIDERS) {
+        try {
+          const reply = await callModel(messages, provider);
+          if (attempt > 0 || PROVIDERS.length > 1) {
+            console.log(`✨ AI [${provider.name}] উত্তর দিয়েছে (চেষ্টা ${attempt + 1})`);
+          }
+          return reply;
+        } catch (err) {
+          lastErr = err;
+          console.warn(`⚠️ AI [${provider.name}] ব্যর্থ: ${err.message.slice(0, 90)}`);
+          if (isRetryable(err)) anyRetryable = true;
+        }
       }
+
+      if (!anyRetryable || attempt === backoffs.length) break;
+      console.warn(
+        `⏳ AI রিট্রাই ${attempt + 1}/${backoffs.length}: সব প্রোভাইডার ব্যর্থ (${backoffs[attempt]}ms)`
+      );
+      await sleep(backoffs[attempt]);
     }
     throw lastErr;
   });
