@@ -4,10 +4,13 @@ const express = require('express');
 const crypto = require('crypto');
 
 const { handleIncoming } = require('./bot');
+const { allSessions, profileSummary } = require('./memory');
+const { isConfigured } = require('./sheet');
 
 const {
   APP_SECRET = '',
   VERIFY_TOKEN = '',
+  LEADS_TOKEN = '',
   PORT = process.env.PORT || 3000,
 } = process.env;
 
@@ -80,6 +83,33 @@ app.post('/webhook', (req, res) => {
       );
     }
   }
+});
+
+/**
+ * কালেক্ট করা লিড দেখার প্রাইভেট পেজ —
+ * /leads?token=আপনার_LEADS_TOKEN
+ * Google Sheet কানেক্ট থাকলে সেখানেও একই তথ্য যায়।
+ */
+app.get('/leads', (req, res) => {
+  if (!LEADS_TOKEN || req.query.token !== LEADS_TOKEN) return res.sendStatus(403);
+
+  const leads = allSessions()
+    .filter((s) => Object.values(s.profile).some(Boolean))
+    .map((s) => ({
+      psid: s.psid,
+      updated: new Date(s.updatedAt).toISOString(),
+      profile: s.profile,
+      summary: profileSummary(s.profile),
+      turns: s.history.length,
+    }))
+    .sort((a, b) => (a.updated < b.updated ? 1 : -1));
+
+  res.json({
+    googleSheet: isConfigured() ? 'connected' : 'not configured',
+    totalSessions: allSessions().length,
+    leadsWithInfo: leads.length,
+    leads,
+  });
 });
 
 app.listen(PORT, () => {
