@@ -25,29 +25,34 @@ const headers = {
 
 const ROOT = path.join(__dirname, '..');
 
-// যে ফাইলগুলো পুশ হবে
-const FILES = [
-  '.gitignore',
-  '.env.example',
-  'package.json',
-  'package-lock.json',
-  'README.md',
-  'SETUP_GUIDE.md',
-  'render.yaml',
-  'src/index.js',
-  'src/bot.js',
-  'src/ai.js',
-  'src/messenger.js',
-  'src/safety.js',
-  'src/test-ai.js',
-  'src/test-e2e.js',
-  'src/test-safety.js',
-  'src/test-burst.js',
-  'src/test-burst-webhook.js',
-  'src/test-models.js',
-  'src/push-github.js',
-  'src/knowledge/knowledge.md',
-];
+// যেসব ডিরেক্টরি/ফাইল পুশ হবে না
+const IGNORE_DIRS = new Set(['node_modules', 'data', '.git', '.github']);
+const IGNORE_FILES = new Set(['.env']);
+
+// রিপোর ভেতরের সব টেক্সট ফাইল অটো-স্ক্যান (নতুন ফাইল যোগ হলেও পুশ হবে)
+function walk(dir, base = '') {
+  const out = [];
+  for (const name of fs.readdirSync(dir)) {
+    if (IGNORE_FILES.has(name)) continue;
+    const abs = path.join(dir, name);
+    const rel = base ? `${base}/${name}` : name;
+    let st;
+    try {
+      st = fs.statSync(abs);
+    } catch {
+      continue;
+    }
+    if (st.isDirectory()) {
+      if (IGNORE_DIRS.has(name)) continue;
+      out.push(...walk(abs, rel));
+    } else if (st.size > 0 && st.size < 2_000_000) {
+      out.push(rel);
+    }
+  }
+  return out;
+}
+
+const FILES = walk(ROOT).sort();
 
 async function api(method, url, body) {
   const res = await fetch(url, {
@@ -73,8 +78,9 @@ async function ensureRepo() {
 
 async function pushFile(rel) {
   const abs = path.join(ROOT, rel);
-  const content = fs.readFileSync(abs, 'utf8');
-  const encoded = Buffer.from(content, 'utf8').toString('base64');
+  const buf = fs.readFileSync(abs);
+  if (buf.includes(0)) return console.log(`  ⏭️  ${rel} (বাইনারি — বাদ)`); // ছবি/বাইনারি পুশ হয় না
+  const encoded = buf.toString('base64');
   const apiPath = rel.replace(/\\/g, '/');
 
   // আগে থেকে আছে কিনা
